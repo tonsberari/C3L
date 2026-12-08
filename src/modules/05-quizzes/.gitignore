@@ -1,0 +1,3 @@
+# Quiz, question, attempt and submission data written while the site runs.
+# Never commit it: it is per-machine test data and may contain student answers.
+data/
