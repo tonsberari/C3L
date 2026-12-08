@@ -1189,7 +1189,9 @@ marks: question.getMarks()                }))
     multipleChoiceManager,
     trueFalseManager,
     objectiveSubmissions,
-    objectiveTimers
+    objectiveTimers,
+    shortAnswerManager,
+    shortAnswerResponseManager
   );
 
   app.use(timedAssessment.router);

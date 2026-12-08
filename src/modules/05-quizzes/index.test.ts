@@ -5,8 +5,15 @@ import { expect, test } from 'bun:test'
 import mod from './index'
 
 // Shape of the JSON fields these tests read from the API.
-type ApiJson = { id: number; status: string; title: string }
+type ApiJson = {
+  id: number
+  status: string
+  title: string
+  responseId: number
+  result: { gradingStatus: string; totalMarksEarned: number }
+}
 const json = async (res: Response) => (await res.json()) as ApiJson
+const jsonList = async (res: Response) => (await res.json()) as ApiJson[]
 
 const call = (method: string, path: string, body?: unknown) =>
   mod.router.handle(
@@ -75,4 +82,49 @@ test('student can start and submit an assessment', async () => {
 test('invalid input and unknown API routes are rejected', async () => {
   expect((await call('POST', '/api/quizzes', { title: '' })).status).toBe(400)
   expect((await call('GET', '/api/does-not-exist')).status).toBe(404)
+})
+
+test('short answers are part of the quiz and are graded by the instructor', async () => {
+  const { id } = await json(
+    await call('POST', '/api/quizzes', { title: 'Short answer test', description: '' }),
+  )
+  const question = await json(
+    await call('POST', `/api/quizzes/${id}/questions/short-answer`, {
+      text: 'Explain encapsulation.',
+      maxMarks: 4,
+      expectedAnswer: 'Hiding internal state',
+    }),
+  )
+  const student = 'sa-test-student'
+  await call('POST', `/api/quizzes/${id}/assessment/start`, { studentId: student })
+
+  const quiz = await call('GET', `/api/quizzes/${id}/assessment?studentId=${student}`)
+  const quizText = await quiz.text()
+  expect(quizText).toContain('short-answer')
+  expect(quizText).not.toContain('Hiding internal state') // expected answer stays private
+
+  await call('PUT', `/api/quizzes/${id}/assessment/answer`, {
+    studentId: student,
+    questionId: question.id,
+    type: 'short-answer',
+    answer: 'It keeps data private inside an object.',
+  })
+  const submitted = await json(
+    await call('POST', `/api/quizzes/${id}/assessment/submit`, { studentId: student }),
+  )
+  expect(submitted.result.gradingStatus).toBe('pending')
+
+  const [response] = await jsonList(await call('GET', `/api/quizzes/${id}/short-answer/grading`))
+  await call('PUT', `/api/quizzes/${id}/short-answer/grading/${response?.responseId}`, {
+    marksAwarded: 3,
+    feedback: 'Good',
+  })
+
+  const graded = await json(
+    await call('GET', `/api/quizzes/${id}/assessment/status?studentId=${student}`),
+  )
+  expect(graded.result.gradingStatus).toBe('finalized')
+  expect(graded.result.totalMarksEarned).toBe(3)
+
+  await call('DELETE', `/api/quizzes/${id}`)
 })

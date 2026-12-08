@@ -7,6 +7,15 @@ import { AssessmentSubmissionManager } from "./AssessmentSubmissionManager";
 import { AssessmentTimerManager } from "./AssessmentTimerManager";
 import { AssessmentAvailability } from "./AssessmentAvailability";
 import type { AssessmentAttemptRules, StudentAnswer } from "./AssessmentSubmission";
+import type { AssessmentSubmission } from "./AssessmentSubmission";
+import type { ShortAnswerQuestionManager } from "./ShortAnswerQuestionManager";
+import type { ShortAnswerResponseManager } from "./ShortAnswerResponseManager";
+
+// Short answers given in a timed attempt are copied into the existing
+// short-answer response store so instructors grade them in "Grade Responses".
+// Their attempt IDs are offset so they never collide with attempt IDs used by
+// the separate short-answer form.
+export const TIMED_ATTEMPT_ID_OFFSET = 1_000_000;
 
 export function createTimedAssessmentRouter(
   quizzes: QuizManager,
@@ -14,7 +23,9 @@ export function createTimedAssessmentRouter(
   multipleChoice: MultipleChoiceQuestionManager,
   trueFalse: TrueFalseQuestionManager,
   submissions: AssessmentSubmissionManager,
-  timers: AssessmentTimerManager
+  timers: AssessmentTimerManager,
+  shortAnswerQuestions?: ShortAnswerQuestionManager,
+  shortAnswerResponses?: ShortAnswerResponseManager
 ) {
   const router = Router();
 
@@ -40,7 +51,77 @@ export function createTimedAssessmentRouter(
       marks: question.getMarks(),
     }));
 
-    return [...mc, ...tf];
+    const sa = (shortAnswerQuestions?.getQuestionsForQuiz(quizId) ?? []).map(question => ({
+      id: question.getQuestionId(),
+      type: "short-answer" as const,
+      text: question.getQuestionText(),
+      options: [] as string[],
+      marks: question.getMaxMarks(),
+    }));
+
+    return [...mc, ...tf, ...sa];
+  }
+
+  // Instructor marks for this attempt's short answers, by question ID.
+  function manualMarksFor(attempt: AssessmentSubmission): Map<number, number> {
+    const marks = new Map<number, number>();
+    if (!shortAnswerResponses) return marks;
+    for (const response of shortAnswerResponses.getResponsesForAttempt(
+      attempt.id + TIMED_ATTEMPT_ID_OFFSET
+    )) {
+      const awarded = response.getMarksAwarded();
+      if (awarded !== null) marks.set(response.getQuestionId(), awarded);
+    }
+    return marks;
+  }
+
+  // Hand the attempt's short answers to the instructor grading queue.
+  function recordShortAnswers(attempt: AssessmentSubmission): void {
+    if (!shortAnswerResponses) return;
+    const attemptId = attempt.id + TIMED_ATTEMPT_ID_OFFSET;
+    const existing = new Set(
+      shortAnswerResponses.getResponsesForAttempt(attemptId).map(r => r.getQuestionId())
+    );
+    for (const answer of attempt.answers) {
+      if (answer.type !== "short-answer" || typeof answer.answer !== "string") continue;
+      if (existing.has(answer.questionId)) continue;
+      try {
+        shortAnswerResponses.submitResponse(
+          attemptId, answer.questionId, attempt.studentId, answer.answer
+        );
+      } catch (error) {
+        console.error("Could not record short answer for grading:", error);
+      }
+    }
+  }
+
+  // Every way an attempt can be submitted (button, leave, timer) goes through here.
+  function submitAttempt(quizId: number, studentId: string): AssessmentSubmission {
+    const submitted = submissions.submitAssessment(
+      quizId,
+      studentId,
+      getOrderedQuestions(quizId, studentId),
+      settings.getSettings(quizId).getPassingScore()
+    );
+    recordShortAnswers(submitted);
+    return submitted;
+  }
+
+  // Picks up instructor grades for short answers after submission.
+  function refreshManualGrades(quizId: number, studentId: string): void {
+    const attempt = findSubmission(quizId, studentId);
+    if (attempt?.status !== "submitted" || attempt.result?.gradingStatus !== "pending") return;
+    try {
+      submissions.applyManualGrades(
+        quizId,
+        studentId,
+        getOrderedQuestions(quizId, studentId),
+        settings.getSettings(quizId).getPassingScore(),
+        manualMarksFor(attempt)
+      );
+    } catch (error) {
+      console.error("Could not apply short-answer grades:", error);
+    }
   }
 
   function findSubmission(quizId: number, studentId: string) {
@@ -68,6 +149,7 @@ export function createTimedAssessmentRouter(
   }
 
   function checkTimer(quizId: number, studentId: string) {
+    refreshManualGrades(quizId, studentId);
     const attempt = findSubmission(quizId, studentId);
     if (!attempt) throw new Error("Assessment has not been started.");
 
@@ -83,12 +165,7 @@ export function createTimedAssessmentRouter(
 
     const timer = timers.getStatus(quizId, attempt.id, studentId);
     if (timer.expired && attempt.status === "in-progress") {
-      const submitted = submissions.submitAssessment(
-        quizId,
-        studentId,
-        getOrderedQuestions(quizId, studentId),
-        settings.getSettings(quizId).getPassingScore()
-      );
+      const submitted = submitAttempt(quizId, studentId);
       return { ...submitted, timer };
     }
 
@@ -98,6 +175,9 @@ export function createTimedAssessmentRouter(
   function processExpired() {
     for (const attempt of submissions.getAllSubmissions()) {
       if (attempt.status !== "in-progress") continue;
+      // An attempt whose quiz was deleted can never be submitted: skip it
+      // instead of logging the same error every second.
+      if (!quizzes.getQuizByID(attempt.quizId)) continue;
       try {
         checkTimer(attempt.quizId, attempt.studentId);
       } catch (error) {
@@ -234,7 +314,7 @@ export function createTimedAssessmentRouter(
     if (
       typeof studentId !== "string" || !studentId.trim() ||
       !Number.isSafeInteger(questionId) ||
-      (type !== "multiple-choice" && type !== "true-false")
+      (type !== "multiple-choice" && type !== "true-false" && type !== "short-answer")
     ) {
       res.status(400).json({ error: "Invalid answer." });
       return;
@@ -270,10 +350,7 @@ export function createTimedAssessmentRouter(
         res.json(current);
         return;
       }
-      const submitted = submissions.submitAssessment(
-        quizId, studentId.trim(), getOrderedQuestions(quizId, studentId.trim()),
-        settings.getSettings(quizId).getPassingScore()
-      );
+      const submitted = submitAttempt(quizId, studentId.trim());
       res.set("Cache-Control", "no-store");
       res.json({ ...submitted, timer: current.timer });
     } catch (error) {
@@ -303,10 +380,7 @@ export function createTimedAssessmentRouter(
         res.json(current);
         return;
       }
-      const submitted = submissions.submitAssessment(
-        quizId, studentId.trim(), getOrderedQuestions(quizId, studentId.trim()),
-        settings.getSettings(quizId).getPassingScore()
-      );
+      const submitted = submitAttempt(quizId, studentId.trim());
       res.set("Cache-Control", "no-store");
       res.json({ ...submitted, timer: current.timer });
     } catch (error) {

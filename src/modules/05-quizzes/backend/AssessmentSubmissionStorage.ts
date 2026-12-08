@@ -14,7 +14,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isQuestionType(value: unknown): value is QuestionType {
-  return value === "multiple-choice" || value === "true-false";
+  return value === "multiple-choice" || value === "true-false" || value === "short-answer";
 }
 
 function isQuestionReference(value: unknown): value is AssessmentQuestionReference {
@@ -60,7 +60,9 @@ function isSubmission(value: unknown): value is AssessmentSubmission {
         isQuestionType(answer.type) &&
         (answer.type === "multiple-choice"
           ? Number.isInteger(answer.answer) && (answer.answer as number) >= 0
-          : typeof answer.answer === "boolean")
+          : answer.type === "short-answer"
+            ? typeof answer.answer === "string"
+            : typeof answer.answer === "boolean")
     ) &&
     (value.status === "in-progress" || value.status === "submitted") &&
     typeof value.startedAt === "string" &&

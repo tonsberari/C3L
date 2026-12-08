@@ -1,4 +1,4 @@
-﻿import { randomInt } from "node:crypto";
+import { randomInt } from "node:crypto";
 
 import type {
   AssessmentSubmission,
@@ -27,6 +27,9 @@ function questionKey(question: { id: number; type: QuestionType }): string {
 function referenceKey(question: AssessmentQuestionReference): string {
   return `${question.type}:${question.questionId}`;
 }
+
+// Longest short answer a student may save.
+export const MAX_SHORT_ANSWER_LENGTH = 5000;
 
 const legacyRules: AssessmentAttemptRules = {
   assessmentMode: "open",
@@ -178,7 +181,15 @@ export class AssessmentSubmissionManager {
     if (answer.questionId !== question.id || answer.type !== question.type) {
       throw new Error("Invalid question.");
     }
-    if (question.type === "multiple-choice") {
+    if (question.type === "short-answer") {
+      if (
+        typeof answer.answer !== "string" ||
+        !answer.answer.trim() ||
+        answer.answer.length > MAX_SHORT_ANSWER_LENGTH
+      ) {
+        throw new Error("Invalid short answer.");
+      }
+    } else if (question.type === "multiple-choice") {
       if (
         typeof answer.answer !== "number" ||
         !Number.isInteger(answer.answer) ||
@@ -208,7 +219,11 @@ export class AssessmentSubmissionManager {
       item => item.id === answer.questionId && item.type === answer.type
     );
     if (!question) throw new Error("Question not found.");
-    this.validateAnswer(answer, question);
+
+    // An emptied short-answer box removes the saved answer.
+    const clearsShortAnswer = question.type === "short-answer" &&
+      typeof answer.answer === "string" && !answer.answer.trim();
+    if (!clearsShortAnswer) this.validateAnswer(answer, question);
 
     const rules = submission.attemptRules;
     if (rules && !rules.allowBackwardNavigation && submission.questionOrder) {
@@ -225,7 +240,9 @@ export class AssessmentSubmissionManager {
     const existingIndex = submission.answers.findIndex(
       item => item.questionId === answer.questionId && item.type === answer.type
     );
-    if (existingIndex >= 0) {
+    if (clearsShortAnswer) {
+      if (existingIndex >= 0) submission.answers.splice(existingIndex, 1);
+    } else if (existingIndex >= 0) {
       submission.answers[existingIndex] = { ...answer };
     } else {
       submission.answers.push({ ...answer });
@@ -235,10 +252,12 @@ export class AssessmentSubmissionManager {
     return submission;
   }
 
+  // manualMarks: instructor-awarded marks for short-answer questions, by question ID.
   private calculateResult(
     answers: StudentAnswer[],
     questions: AssessmentQuestion[],
-    passingScore: number
+    passingScore: number,
+    manualMarks: ReadonlyMap<number, number> = new Map()
   ): AssessmentResult {
     let correctAnswers = 0;
     let incorrectAnswers = 0;
@@ -249,6 +268,9 @@ export class AssessmentSubmissionManager {
     let multipleChoicePossibleMarks = 0;
     let trueFalseMarks = 0;
     let trueFalsePossibleMarks = 0;
+    let shortAnswerMarks = 0;
+    let shortAnswerPossibleMarks = 0;
+    let pendingManualGrading = false;
     const questionResults = [];
 
     for (const question of questions) {
@@ -256,13 +278,43 @@ export class AssessmentSubmissionManager {
       if (!Number.isFinite(possibleMarks) || possibleMarks <= 0) {
         throw new Error("Invalid question marks.");
       }
+      const studentAnswer = answers.find(
+        item => item.questionId === question.id && item.type === question.type
+      );
+
+      // Short answers are marked by the instructor, not automatically.
+      if (question.type === "short-answer") {
+        const answered = studentAnswer !== undefined;
+        const awarded = answered ? manualMarks.get(question.id) : 0;
+        const pending = answered && awarded === undefined;
+        const marksEarned = awarded ?? 0;
+
+        if (!answered) unansweredQuestions++;
+        else if (pending) pendingManualGrading = true;
+        else if (marksEarned >= possibleMarks) correctAnswers++;
+        else incorrectAnswers++;
+
+        totalMarksEarned += marksEarned;
+        totalPossibleMarks += possibleMarks;
+        shortAnswerMarks += marksEarned;
+        shortAnswerPossibleMarks += possibleMarks;
+
+        questionResults.push({
+          questionId: question.id,
+          type: question.type,
+          answered,
+          correct: !pending && answered && marksEarned >= possibleMarks,
+          marksEarned,
+          possibleMarks,
+          pendingManualGrading: pending,
+        });
+        continue;
+      }
+
       if (question.correctAnswer === undefined) {
         throw new Error("Question is missing a correct answer.");
       }
 
-      const studentAnswer = answers.find(
-        item => item.questionId === question.id && item.type === question.type
-      );
       const answered = studentAnswer !== undefined;
       const correct = answered && studentAnswer.answer === question.correctAnswer;
       const marksEarned = correct ? possibleMarks : 0;
@@ -277,7 +329,7 @@ export class AssessmentSubmissionManager {
       if (question.type === "multiple-choice") {
         multipleChoiceMarks += marksEarned;
         multipleChoicePossibleMarks += possibleMarks;
-      } else {
+      } else if (question.type === "true-false") {
         trueFalseMarks += marksEarned;
         trueFalsePossibleMarks += possibleMarks;
       }
@@ -308,12 +360,41 @@ export class AssessmentSubmissionManager {
       multipleChoicePossibleMarks,
       trueFalseMarks,
       trueFalsePossibleMarks,
+      shortAnswerMarks,
+      shortAnswerPossibleMarks,
       percentage,
       passingScore,
       passed: percentage >= passingScore,
       questionResults,
-      gradingStatus: "finalized",
+      gradingStatus: pendingManualGrading ? "pending" : "finalized",
     };
+  }
+
+  /**
+   * Recalculates a submitted attempt whose short answers were waiting for the
+   * instructor. Called whenever the attempt is read, so the student sees the
+   * final score as soon as every short answer has been graded.
+   */
+  applyManualGrades(
+    quizId: number,
+    studentId: string,
+    questions: AssessmentQuestion[],
+    passingScore: number,
+    manualMarks: ReadonlyMap<number, number>
+  ): AssessmentSubmission | undefined {
+    const submission = this.getSubmission(quizId, studentId);
+    if (submission?.status !== "submitted" || submission.result?.gradingStatus !== "pending") {
+      return submission;
+    }
+
+    const result = this.calculateResult(submission.answers, questions, passingScore, manualMarks);
+    const changed = JSON.stringify(result) !== JSON.stringify(submission.result);
+    if (changed) {
+      submission.result = result;
+      submission.updatedAt = new Date().toISOString();
+      this.saveChanges();
+    }
+    return submission;
   }
 
   // Keep the old signature for other callers and existing tests.

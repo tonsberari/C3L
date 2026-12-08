@@ -1,11 +1,13 @@
-﻿// Represents a student's answers and assessment submission.
+// Represents a student's answers and assessment submission.
 
-export type QuestionType = "multiple-choice" | "true-false";
+// Short-answer questions are part of the timed attempt and are graded by the
+// instructor (Grade Responses) after submission.
+export type QuestionType = "multiple-choice" | "true-false" | "short-answer";
 
 export interface StudentAnswer {
   questionId: number;
   type: QuestionType;
-  answer: number | boolean;
+  answer: number | boolean | string;
 }
 
 // Stores the marks awarded for an individual question.
@@ -19,6 +21,9 @@ export interface QuestionResult {
 
   // Correct answer for post-submission review.
   correctAnswer?: number | boolean;
+
+  // Short answers: true until the instructor has graded the response.
+  pendingManualGrading?: boolean;
 }
 
 // Stores the calculated assessment grade.
@@ -39,6 +44,9 @@ export interface AssessmentResult {
 
   trueFalseMarks?: number;
   trueFalsePossibleMarks?: number;
+
+  shortAnswerMarks?: number;
+  shortAnswerPossibleMarks?: number;
 
   questionResults?: QuestionResult[];
 
