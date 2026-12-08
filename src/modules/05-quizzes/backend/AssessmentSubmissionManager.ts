@@ -257,7 +257,8 @@ export class AssessmentSubmissionManager {
     answers: StudentAnswer[],
     questions: AssessmentQuestion[],
     passingScore: number,
-    manualMarks: ReadonlyMap<number, number> = new Map()
+    manualMarks: ReadonlyMap<number, number> = new Map(),
+    manualFeedback: ReadonlyMap<number, string> = new Map()
   ): AssessmentResult {
     let correctAnswers = 0;
     let incorrectAnswers = 0;
@@ -307,6 +308,9 @@ export class AssessmentSubmissionManager {
           marksEarned,
           possibleMarks,
           pendingManualGrading: pending,
+          ...(!pending && manualFeedback.get(question.id)
+            ? { feedback: manualFeedback.get(question.id) }
+            : {}),
         });
         continue;
       }
@@ -371,23 +375,30 @@ export class AssessmentSubmissionManager {
   }
 
   /**
-   * Recalculates a submitted attempt whose short answers were waiting for the
-   * instructor. Called whenever the attempt is read, so the student sees the
-   * final score as soon as every short answer has been graded.
+   * Recalculates a submitted attempt that has short answers, using the
+   * instructor's marks and feedback. Called whenever the attempt is read, so the
+   * student sees the final score and feedback as soon as they are given (and
+   * any later change the instructor makes to them).
    */
   applyManualGrades(
     quizId: number,
     studentId: string,
     questions: AssessmentQuestion[],
     passingScore: number,
-    manualMarks: ReadonlyMap<number, number>
+    manualMarks: ReadonlyMap<number, number>,
+    manualFeedback: ReadonlyMap<number, string> = new Map()
   ): AssessmentSubmission | undefined {
     const submission = this.getSubmission(quizId, studentId);
-    if (submission?.status !== "submitted" || submission.result?.gradingStatus !== "pending") {
+    const hasShortAnswers = submission?.result?.questionResults?.some(
+      item => item.type === "short-answer"
+    );
+    if (submission?.status !== "submitted" || !hasShortAnswers) {
       return submission;
     }
 
-    const result = this.calculateResult(submission.answers, questions, passingScore, manualMarks);
+    const result = this.calculateResult(
+      submission.answers, questions, passingScore, manualMarks, manualFeedback
+    );
     const changed = JSON.stringify(result) !== JSON.stringify(submission.result);
     if (changed) {
       submission.result = result;

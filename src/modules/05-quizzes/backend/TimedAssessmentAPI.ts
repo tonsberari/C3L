@@ -62,17 +62,22 @@ export function createTimedAssessmentRouter(
     return [...mc, ...tf, ...sa];
   }
 
-  // Instructor marks for this attempt's short answers, by question ID.
-  function manualMarksFor(attempt: AssessmentSubmission): Map<number, number> {
+  // Instructor marks and feedback for this attempt's short answers, by question ID.
+  function manualGradesFor(attempt: AssessmentSubmission) {
     const marks = new Map<number, number>();
-    if (!shortAnswerResponses) return marks;
+    const feedback = new Map<number, string>();
+    if (!shortAnswerResponses) return { marks, feedback };
     for (const response of shortAnswerResponses.getResponsesForAttempt(
       attempt.id + TIMED_ATTEMPT_ID_OFFSET
     )) {
       const awarded = response.getMarksAwarded();
-      if (awarded !== null) marks.set(response.getQuestionId(), awarded);
+      if (awarded === null) continue;
+      marks.set(response.getQuestionId(), awarded);
+      if (response.getFeedback().trim()) {
+        feedback.set(response.getQuestionId(), response.getFeedback().trim());
+      }
     }
-    return marks;
+    return { marks, feedback };
   }
 
   // Hand the attempt's short answers to the instructor grading queue.
@@ -107,17 +112,20 @@ export function createTimedAssessmentRouter(
     return submitted;
   }
 
-  // Picks up instructor grades for short answers after submission.
+  // Picks up instructor grades and feedback for short answers after submission.
   function refreshManualGrades(quizId: number, studentId: string): void {
     const attempt = findSubmission(quizId, studentId);
-    if (attempt?.status !== "submitted" || attempt.result?.gradingStatus !== "pending") return;
+    if (attempt?.status !== "submitted") return;
+    if (!attempt.result?.questionResults?.some(item => item.type === "short-answer")) return;
     try {
+      const grades = manualGradesFor(attempt);
       submissions.applyManualGrades(
         quizId,
         studentId,
         getOrderedQuestions(quizId, studentId),
         settings.getSettings(quizId).getPassingScore(),
-        manualMarksFor(attempt)
+        grades.marks,
+        grades.feedback
       );
     } catch (error) {
       console.error("Could not apply short-answer grades:", error);

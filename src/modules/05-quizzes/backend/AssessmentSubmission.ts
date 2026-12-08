@@ -24,6 +24,9 @@ export interface QuestionResult {
 
   // Short answers: true until the instructor has graded the response.
   pendingManualGrading?: boolean;
+
+  // Short answers: the instructor's written feedback, once graded.
+  feedback?: string;
 }
 
 // Stores the calculated assessment grade.

@@ -10,7 +10,11 @@ type ApiJson = {
   status: string
   title: string
   responseId: number
-  result: { gradingStatus: string; totalMarksEarned: number }
+  result: {
+    gradingStatus: string
+    totalMarksEarned: number
+    questionResults: { type: string; feedback?: string }[]
+  }
 }
 const json = async (res: Response) => (await res.json()) as ApiJson
 const jsonList = async (res: Response) => (await res.json()) as ApiJson[]
@@ -125,6 +129,7 @@ test('short answers are part of the quiz and are graded by the instructor', asyn
   )
   expect(graded.result.gradingStatus).toBe('finalized')
   expect(graded.result.totalMarksEarned).toBe(3)
+  expect(graded.result.questionResults.find((r) => r.type === 'short-answer')?.feedback).toBe('Good')
 
   await call('DELETE', `/api/quizzes/${id}`)
 })
